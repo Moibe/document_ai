@@ -442,7 +442,7 @@ Sin llave, o con una que no existe o fue revocada (solo cambia el `mensaje`):
 
 ```json
 { "codigo": 401, "estado": "LLAVE_INVALIDA",
-  "mensaje": "La llave de acceso no existe. Revisa que la cabecera X-API-Key traiga la llave completa, tal como te la entregaron." }
+  "mensaje": "La llave de acceso no existe. Revisa que la cabecera X-API-Key traiga la llave completa, tal como te la entregaron. En /docs se pone con «Authorize» y luego hay que picar «Execute» otra vez: Swagger deja en pantalla la respuesta anterior." }
 ```
 
 El `422` trae además la lista de errores de validación en `errores` (su contenido es informativo):

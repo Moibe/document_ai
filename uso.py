@@ -203,10 +203,14 @@ def identificar(llave: Optional[str]):
 # Lo que se le dice a quien no pasa, según cómo venía su llave. El `codigo` y el
 # `estado` son los mismos (401 LLAVE_INVALIDA): en los tres casos lo que toca es
 # corregir la llave; el mensaje solo dice cuál fue el problema.
+# Los dos primeros explican además cómo ponerla en /docs: Swagger deja en pantalla el 401
+# anterior hasta que se vuelve a ejecutar, y parece que la llave recién puesta no sirvió.
+_COMO_EN_DOCS = (" En /docs se pone con «Authorize» y luego hay que picar «Execute» otra vez: "
+                 "Swagger deja en pantalla la respuesta anterior.")
 MENSAJES_RECHAZO = {
-    LLAVE_AUSENTE: "Falta la llave de acceso: mándala en la cabecera X-API-Key.",
+    LLAVE_AUSENTE: "Falta la llave de acceso: mándala en la cabecera X-API-Key." + _COMO_EN_DOCS,
     LLAVE_INVALIDA: "La llave de acceso no existe. Revisa que la cabecera X-API-Key traiga "
-                    "la llave completa, tal como te la entregaron.",
+                    "la llave completa, tal como te la entregaron." + _COMO_EN_DOCS,
     LLAVE_REVOCADA: "La llave de acceso fue revocada. Pide una nueva a quien opera la API.",
 }
 
