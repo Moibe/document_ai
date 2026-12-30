@@ -8,10 +8,13 @@ import codigos
 import funciones
 import guia
 import herramientas
+import uso
+import admin
 from io import BytesIO
 from pathlib import Path
 from typing import Optional
 from fastapi.encoders import jsonable_encoder
+from fastapi.openapi.utils import get_openapi
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse, JSONResponse, PlainTextResponse, HTMLResponse
@@ -29,8 +32,48 @@ TEMP_DIR_ROOT = Path("/home/mbriseno/code/document_ai/temp_files")
 app = FastAPI(
     title="RAD",
     description="Reconocimiento avanzado de documentos via computer vision.",
-    version="0.0.0"
+    version="0.0.0",
+    # Que la llave puesta en «Authorize» sobreviva a recargar /docs.
+    swagger_ui_parameters={"persistAuthorization": True},
 )
+
+
+def _openapi_con_llave():
+    """El esquema de siempre más la llave `X-API-Key` en los endpoints de documentos, para
+    que Swagger muestre «Authorize» y la mande en cada «Try it out». Quien la valida y
+    anota es el middleware de uso.py, no FastAPI; aquí solo se declara, como obligatoria
+    u opcional según `RAD_LLAVE_OBLIGATORIA` (opcional es `{}` en `security`)."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    esquema = get_openapi(title=app.title, version=app.version, description=app.description,
+                          routes=app.routes, openapi_version=app.openapi_version)
+    obligatoria = uso.llave_obligatoria()
+    esquema.setdefault("components", {}).setdefault("securitySchemes", {})["LlaveRAD"] = {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": ("La llave `rad_…` que te entregaron. Obligatoria: sin ella, o con una "
+                        "llave inválida o revocada, RAD responde `401 LLAVE_INVALIDA`."
+                        if obligatoria else
+                        "La llave `rad_…` que te entregaron. En este servidor es opcional."),
+    }
+    seguridad = [{"LlaveRAD": []}] if obligatoria else [{"LlaveRAD": []}, {}]
+    for ruta, operaciones in esquema.get("paths", {}).items():
+        if ruta.startswith(uso.PREFIJO_RUTAS_REGISTRADAS):
+            for operacion in operaciones.values():
+                operacion["security"] = seguridad
+    app.openapi_schema = esquema
+    return esquema
+
+
+app.openapi = _openapi_con_llave
+
+# Llaves y registro de uso (uso.py): cada petición a /procesa_* tiene que traer una
+# llave válida en X-API-Key (si no, 401 antes de procesar) y queda anotada. La
+# administración (crear/revocar llaves, consultar uso) va en /admin.
+uso.iniciar()
+app.add_middleware(uso.RegistroDeUso)
+app.include_router(admin.router)
 
 @app.exception_handler(codigos.ErrorAPI)
 async def _error_api(request: Request, exc: codigos.ErrorAPI):
@@ -247,6 +290,7 @@ async def _revisar_y_clasificar(file: UploadFile, categoria: str, no_es, campo: 
 
     permitidos = funciones.MIME_TYPES_PERMITIDOS
     if not file.content_type or file.content_type not in permitidos:
+        uso.anotar_archivo(file.content_type)
         raise codigos.ErrorAPI(
             codigos.ARCHIVO_NO_SOPORTADO,
             decir(f"Tipo de archivo no soportado: {file.content_type or 'desconocido'}. "
@@ -270,12 +314,19 @@ async def _revisar_y_clasificar(file: UploadFile, categoria: str, no_es, campo: 
     mime = real if real in permitidos else file.content_type
     if mime != file.content_type:
         logger.warning(f"El cliente declaró {file.content_type} pero el contenido es {mime}; se usa {mime}.")
+    veredicto = None
     try:
-        archivo.revisar(contenido, mime)
-    except codigos.ErrorAPI as e:
-        raise codigos.ErrorAPI(e.desenlace, decir(e.mensaje))
+        try:
+            archivo.revisar(contenido, mime)
+        except codigos.ErrorAPI as e:
+            raise codigos.ErrorAPI(e.desenlace, decir(e.mensaje))
 
-    veredicto = await clasificador.clasificar(contenido, mime)
+        veredicto = await clasificador.clasificar(contenido, mime)
+    finally:
+        # Para el registro de uso: el tipo real del archivo y lo que dijo el
+        # clasificador (nada del contenido del documento).
+        uso.anotar_archivo(mime, veredicto)
+
     if clasificador.es_categoria(veredicto, categoria):
         return contenido, mime, veredicto
 

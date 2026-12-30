@@ -7,9 +7,20 @@ trae los datos: dice si se sostienen entre sí.
 
 - **Base URL**: `http://SERVIDOR_RAD`
 - **Swagger interactivo** (para probar desde el navegador): `/docs`
-- **Autenticación**: ninguna, por ahora.
+- **Llave de acceso obligatoria**: cabecera `X-API-Key: rad_…` en cada petición. Sin ella, o con
+  una llave que no existe o que fue revocada, RAD responde `401 LLAVE_INVALIDA` sin procesar el
+  documento. Para probar con tu llave en `/docs`: botón **Authorize**, pegas la llave y cada
+  «Try it out» la manda.
 - **Llamadas desde tu backend**, no desde el navegador: RAD no envía cabeceras CORS, así que una
   página en otro origen no puede leer la respuesta.
+
+Una llamada con la llave:
+
+```bash
+curl -X POST http://SERVIDOR_RAD/procesa_ine_ambas/ \
+     -H "X-API-Key: rad_…" \
+     -F "frente=@anverso.jpg" -F "atras=@reverso.jpg"
+```
 
 Esta guía cubre la **credencial para votar (INE)**. Los demás endpoints se listan abajo, pero su
 cuerpo aún no se documenta aquí.
@@ -66,6 +77,7 @@ verifica que la MRZ sea íntegra.
 
 ```bash
 curl -X POST http://SERVIDOR_RAD/procesa_ine_ambas/ \
+  -H "X-API-Key: rad_…" \
   -F "frente=@anverso.jpg;type=image/jpeg" \
   -F "atras=@reverso.jpg;type=image/jpeg"
 ```
@@ -76,6 +88,7 @@ import requests
 with open("anverso.jpg", "rb") as frente, open("reverso.jpg", "rb") as atras:
     r = requests.post(
         "http://SERVIDOR_RAD/procesa_ine_ambas/",
+        headers={"X-API-Key": "rad_…"},
         files={
             "frente": ("anverso.jpg", frente, "image/jpeg"),   # el tipo es obligatorio
             "atras": ("reverso.jpg", atras, "image/jpeg"),
@@ -96,6 +109,7 @@ datos.append("atras", new Blob([await readFile("reverso.jpg")], { type: "image/j
 
 const r = await fetch("http://SERVIDOR_RAD/procesa_ine_ambas/", {
   method: "POST",
+  headers: { "X-API-Key": "rad_…" },
   body: datos,
   signal: AbortSignal.timeout(120_000),
 });
@@ -109,15 +123,17 @@ un timeout de **120 segundos**; cada consulta interna al motor de lectura tiene 
 
 ### Qué revisa, en orden
 
-1. **La petición.** Si falta `frente` o `atras`: `422`.
-2. **Cada archivo**, primero `frente` y luego `atras`: que el tipo declarado se acepte (si no,
+1. **La llave.** Si falta, no existe o fue revocada: `401`. Se revisa antes que todo lo demás, así
+   que una llamada sin llave válida responde `401` aunque además le falten archivos.
+2. **La petición.** Si falta `frente` o `atras`: `422`.
+3. **Cada archivo**, primero `frente` y luego `atras`: que el tipo declarado se acepte (si no,
    `400`), que el archivo abra (si no, `222`) y que no traiga contraseña (si la trae, `223`).
-3. **Que cada archivo sea una INE.** Un clasificador lo revisa antes de leer: si no es una
+4. **Que cada archivo sea una INE.** Un clasificador lo revisa antes de leer: si no es una
    credencial para votar responde `220`; si viene en blanco o ilegible, `221`.
-4. **La lectura** de las dos caras.
-5. **Que cada cara esté en su campo.** Si lo que llegó en `frente` es en realidad un reverso:
+5. **La lectura** de las dos caras.
+6. **Que cada cara esté en su campo.** Si lo que llegó en `frente` es en realidad un reverso:
    `228`. Si `atras` no trae ninguna MRZ (lo común es que hayan mandado otra vez el frente): `227`.
-6. **La validación cruzada**, que decide si el documento sale `200`, `210`, `211` o `212`.
+7. **La validación cruzada**, que decide si el documento sale `200`, `210`, `211` o `212`.
 
 **Cuando hay más de un problema** gana, en este orden: un error del archivo (`400`, `222`, `223`)
 sobre uno de clasificación (`220`, `221`); entre dos del mismo tipo, el de `frente`; y `228`
@@ -129,7 +145,7 @@ sobre `227`. Por eso dos archivos **invertidos** responden `228`.
 
 ### `codigo`, `estado` y `mensaje` — qué pasó
 
-**Toda respuesta abre con estas tres llaves**, sea éxito o falla, incluidos el `422` y el `500`:
+**Toda respuesta abre con estas tres llaves**, sea éxito o falla, incluidos el `401`, el `422` y el `500`:
 
 ```json
 { "codigo": 210, "estado": "PROCESADO_CON_DISCREPANCIAS", "mensaje": "El documento se procesó, pero..." }
@@ -155,6 +171,7 @@ sobre `227`. Por eso dos archivos **invertidos** responden `228`.
 | `227` | `NO_ES_REVERSO_INE` | 200 | El archivo de `atras` no trae la MRZ: casi siempre mandaron el frente dos veces |
 | `228` | `ES_REVERSO_INE` | 200 | El archivo de `frente` es un reverso: casi siempre los archivos vienen invertidos |
 | `400` | `ARCHIVO_NO_SOPORTADO` | 400 | Tipo de archivo no aceptado o sin declarar: convertir a PDF o imagen y declarar su tipo |
+| `401` | `LLAVE_INVALIDA` | 401 | Falta la cabecera `X-API-Key`, la llave no existe o fue revocada (el `mensaje` dice cuál): corregir la llave; reintentar igual no sirve |
 | `422` | `PETICION_INVALIDA` | 422 | Corregir la llamada (falta un campo o no es `multipart/form-data`) |
 | `429` | `CUOTA_EXCEDIDA` | 429 | Se agotó la cuota por minuto del motor de lectura: esperar y reintentar |
 | `500` | `ERROR_INTERNO` | 500 | Reportar |
@@ -286,12 +303,12 @@ pueden ser `null`.
 | `domicilio` | Objeto con `calle_numero`, `colonia`, `codigo_postal`, `municipio_delegacion` y `estado` (todas opcionales). `estado` es la abreviatura impresa en el domicilio (`JAL`, `CDMX`, `D.F.`) |
 | `clave_elector`, `curp` | 18 caracteres cada una |
 | `fecha_nacimiento` | **ISO `AAAA-MM-DD`**, no como viene impresa |
-| `sexo` | `H` o `M`, como viene impreso |
-| `anio_registro` | Año y número tal como vienen impresos (`2014 01`). Los dos últimos dígitos **no son un mes** |
+| `sexo` | Como viene impreso: normalmente `H` o `M`. El modelo de credencial 2026 puede imprimir `NB`; la CURP y la clave de elector solo codifican `H` o `M`, así que en ese caso la comparación del sexo sale como discrepancia |
+| `anio_registro` | Año, un espacio y el número (`2014 01`), aunque la lectura los traiga juntos (`201401`) o con punto. Los dos últimos dígitos **no son un mes** |
 | `seccion` | Conserva los ceros a la izquierda (`0817`) |
 | `numero_emision` | Solo en el formato nuevo |
 | `estado_clave`, `municipio_clave`, `localidad_clave`, `anio_emision` | Solo en el formato anterior. Claves numéricas, no nombres |
-| `vigencia` | Año final, 4 dígitos. Si el anverso imprime un rango (`2021-2031`), el último año |
+| `vigencia` | Año final, 4 dígitos. Si el anverso imprime un rango (`2026-2036`), llega solo el último año (`2036`) |
 | `pais` | `MEXICO` |
 | `formato_credencial` | `"nuevo"`, `"anterior"` o `null` si el anverso se leyó tan mal que no se puede saber. **Siempre presente** |
 | `no_impresos` | Solo en el formato nuevo: los datos del formato anterior que **el papel no trae**, que es distinto de "no se pudo leer" |
@@ -314,11 +331,14 @@ leer no aparecen.
 | `apellido_paterno`, `apellido_materno`, `nombres` | Del tercer renglón, sin acentos (la MRZ no los admite) |
 | `campo_truncado` | Solo si el nombre llegó al borde de los 30 caracteres: qué campo quedó cortado |
 | `digitos_control` | Cuatro booleanos: `cic`, `fecha_nacimiento`, `vigencia`, `compuesto` |
-| `integra` | `true` si los cuatro dígitos de control cuadran |
+| `integra` | `true` si los cuatro dígitos de control cuadran. **Con `false`, los demás campos de `atras.mrz` no son referencia**: se entregan tal como se leyeron, para diagnóstico, y pueden venir corridos o mal leídos |
 | `origen` | De dónde salió: `"texto"` (localizada en el texto leído) o `"entidad"` |
 
-Si la MRZ está pero no se puede reconstruir, en lugar de esos campos llegan solo el motivo y el
-texto crudo, nunca campos adivinados:
+**Usa los campos de `atras.mrz` como dato solo cuando `integra` es `true`.** Con `false` llegan
+igual, pero `validacion` ya lo reporta como `MRZ corrupta` y no los contrasta contra el anverso.
+
+Si la MRZ está pero ni siquiera se logran armar sus tres renglones, en lugar de esos campos llegan
+solo el motivo y el texto crudo:
 
 ```json
 "mrz": { "error": "MRZ incompleta: 60 caracteres de 90", "texto_crudo": "IDMEX2034519875<<0817112233445\n9107234M3212312MEX<01<<<<<<<<6" }
@@ -418,6 +438,13 @@ Todos con el mismo sobre. Salidas reales:
   "mensaje": "Archivo 'frente': Tipo de archivo no soportado: text/plain. Permitidos: application/pdf, image/jpeg, image/png, image/tiff, image/webp." }
 ```
 
+Sin llave, o con una que no existe o fue revocada (solo cambia el `mensaje`):
+
+```json
+{ "codigo": 401, "estado": "LLAVE_INVALIDA",
+  "mensaje": "La llave de acceso no existe. Revisa que la cabecera X-API-Key traiga la llave completa, tal como te la entregaron." }
+```
+
 El `422` trae además la lista de errores de validación en `errores` (su contenido es informativo):
 
 ```json
@@ -480,10 +507,9 @@ seguro está el modelo, mide si los datos se contradicen entre sí.
 apellido se caza contra la MRZ; un carácter cambiado en el domicilio, no. Para un trámite
 irreversible, `200` debería ser condición necesaria, no suficiente.
 
-**Apellidos con Ñ (en revisión).** Un apellido con Ñ en las letras que forman las iniciales
-(`PEÑA`, `MUÑOZ`, `NÚÑEZ`) puede producir una discrepancia falsa del tipo
-`nombre: no concuerda con CURP ni clave de elector`, porque la CURP sustituye la Ñ por X. Si ves
-ese `210` con un apellido así, revísalo a mano.
+**Apellidos con Ñ.** La CURP escribe la Ñ de las iniciales como X (`PEÑA` da `PX`). La
+validación lo toma en cuenta, y en la clave de elector acepta X o N en esa posición. Si el OCR
+pierde la tilde (`PENA`), el nombre ya no coincide con la CURP y sale como discrepancia.
 
 **El escaneo manda.** La diferencia entre un documento que sale limpio y uno que sale a medias es
 casi siempre la calidad de la imagen: resolución, contraste y que la cara entre completa y derecha.
