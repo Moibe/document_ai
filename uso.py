@@ -221,7 +221,7 @@ MENSAJES_RECHAZO = {
 # filtrar y marcar cada fila. Los endpoints viejos no traen sobre (codigo null): ahí
 # solo cuenta el status HTTP.
 #   procesado     21x/200: se extrajeron datos
-#   no_procesado  22x: se evaluó y no se pudo extraer (no era el documento, en blanco…)
+#   no_procesado  22x y 23x: se evaluó y no se pudo extraer (no era el documento, en blanco…)
 #   error         status HTTP >= 400 (el codigo coincide con el status)
 RESULTADOS = ("procesado", "no_procesado", "error")
 _RESULTADO_SQL = ("CASE WHEN u.status_http >= 400 THEN 'error' "

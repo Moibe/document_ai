@@ -5,9 +5,11 @@ import tempfile
 import archivo
 import clasificador
 import codigos
+import foto
 import funciones
 import guia
 import herramientas
+import tramites
 import uso
 import admin
 from io import BytesIO
@@ -88,7 +90,8 @@ async def _error_api(request: Request, exc: codigos.ErrorAPI):
 # anteriores (pasaporte, FM, CSF, cédula profesional) conservan sus respuestas de
 # siempre: cambiarles la forma del 422 o del 500 rompería a quien ya las lee.
 RUTAS_CON_SOBRE = {"/procesa_ine", "/procesa_ine_atras", "/procesa_ine_ambas", "/procesa_cedula_panama",
-                   "/procesa_pasaporte"}
+                   "/procesa_pasaporte", "/procesa_acta_nacimiento", "/procesa_acta_defuncion",
+                   "/procesa_certificado_defuncion", "/procesa_licencia", "/procesa_caratula_bancaria"}
 
 
 def _usa_sobre(request: Request) -> bool:
@@ -276,11 +279,13 @@ async def procesa_documento(pdf_file: UploadFile = File(...)):
     
     return await funciones.procesa_cedula(pdf_file)
 
-async def _revisar_y_clasificar(file: UploadFile, categoria: str, no_es, campo: Optional[str] = None):
+async def _revisar_y_clasificar(file: UploadFile, categoria: str, no_es, campo: Optional[str] = None,
+                                clasificar=None):
     """Guardias previas a la extracción de un documento: `categoria` es la que debe
     decir el clasificador y `no_es` el desenlace con que se corta si dice otra cosa.
     `campo` es el nombre del archivo en la petición cuando llegan dos, para que los
-    mensajes digan de cuál hablan.
+    mensajes digan de cuál hablan. `clasificar` cambia el clasificador (el de siempre si
+    no se pasa).
 
     Devuelve (contenido, tipo_mime, veredicto) si el documento debe procesarse, o
     (None, None, respuesta) con el desenlace que corta la petición.
@@ -321,7 +326,7 @@ async def _revisar_y_clasificar(file: UploadFile, categoria: str, no_es, campo: 
         except codigos.ErrorAPI as e:
             raise codigos.ErrorAPI(e.desenlace, decir(e.mensaje))
 
-        veredicto = await clasificador.clasificar(contenido, mime)
+        veredicto = await (clasificar or clasificador.clasificar)(contenido, mime)
     finally:
         # Para el registro de uso: el tipo real del archivo y lo que dijo el
         # clasificador (nada del contenido del documento).
@@ -434,3 +439,102 @@ async def procesa_documento_cedula_panama(image: UploadFile = File(...)):
         return resto
     respuesta = await funciones.procesa_cedula_panama(contenido, mime, resto)
     return codigos.cuerpo(codigos.de_extraccion(respuesta), **respuesta)
+
+
+# --- documentos de trámite (tramites.py) -------------------------------------
+
+async def _procesa_tramite(image: UploadFile, clave: str, no_es):
+    """Lo que comparten los cinco: revisar el archivo, preparar la foto, clasificar con
+    el clasificador de trámites y extraer."""
+    lista = None
+
+    async def preparar_y_clasificar(contenido: bytes, mime: str):
+        # El clasificador ve la misma foto preparada que el extractor: los dos leen mejor.
+        nonlocal lista
+        lista = await asyncio.to_thread(foto.preparar, contenido, mime, tramites.TIPOS[clave].tope)
+        return await clasificador.clasificar_tramite(lista.contenido, lista.mime)
+
+    contenido, _, resto = await _revisar_y_clasificar(image, clave, no_es, clasificar=preparar_y_clasificar)
+    if contenido is None:
+        return resto
+    respuesta = await funciones.procesa_tramite(lista.contenido, lista.mime, clave, resto, lista.lado_original)
+    return codigos.cuerpo(codigos.de_extraccion(respuesta), **respuesta)
+
+
+@app.post(
+        "/procesa_acta_nacimiento/",
+        tags=["Documentos"],
+        summary="Acta de nacimiento")
+async def procesa_documento_acta_nacimiento(image: UploadFile = File(...)):
+    """
+    Recibe un acta de nacimiento del Registro Civil (formato nuevo o antiguo) en PDF o
+    imagen y devuelve sus datos en `datos`.
+
+    Mismo sobre que /procesa_ine/. Revisa la CURP (forma, dígito verificador, y contra
+    nacimiento, sexo y nombre) y que las fechas vayan en orden. Sin nombre o sin CURP no
+    sale 200; si el acta no trae CURP impresa, `datos.no_impresos` lo dice. Si el
+    documento no es un acta de nacimiento, responde 230.
+    """
+    return await _procesa_tramite(image, "acta_nacimiento", codigos.NO_ES_ACTA_NACIMIENTO)
+
+
+@app.post(
+        "/procesa_acta_defuncion/",
+        tags=["Documentos"],
+        summary="Acta de defunción")
+async def procesa_documento_acta_defuncion(image: UploadFile = File(...)):
+    """
+    Recibe un acta de defunción del Registro Civil en PDF o imagen y devuelve sus datos en
+    `datos`.
+
+    Mismo sobre y mismas comprobaciones que /procesa_acta_nacimiento/. Si el documento no
+    es un acta de defunción, responde 231. Ojo: el certificado de defunción de la
+    Secretaría de Salud es otro documento y va en /procesa_certificado_defuncion/.
+    """
+    return await _procesa_tramite(image, "acta_defuncion", codigos.NO_ES_ACTA_DEFUNCION)
+
+
+@app.post(
+        "/procesa_certificado_defuncion/",
+        tags=["Documentos"],
+        summary="Certificado de defunción")
+async def procesa_documento_certificado_defuncion(image: UploadFile = File(...)):
+    """
+    Recibe un certificado de defunción de la Secretaría de Salud, impreso o llenado a
+    mano, en PDF o imagen y devuelve sus datos en `datos`. `causas_defuncion` es una lista.
+
+    Mismo sobre y mismas comprobaciones que /procesa_acta_nacimiento/. Si el documento no
+    es un certificado de defunción, responde 232.
+    """
+    return await _procesa_tramite(image, "certificado_defuncion", codigos.NO_ES_CERTIFICADO_DEFUNCION)
+
+
+@app.post(
+        "/procesa_licencia/",
+        tags=["Documentos"],
+        summary="Licencia para conducir")
+async def procesa_documento_licencia(image: UploadFile = File(...)):
+    """
+    Recibe una licencia para conducir de cualquier estado de México en PDF o imagen y
+    devuelve sus datos en `datos`.
+
+    Mismo sobre que /procesa_ine/. Revisa la CURP contra el nombre y que la expedición no
+    sea posterior a la vigencia. Si el documento no es una licencia, responde 233.
+    """
+    return await _procesa_tramite(image, "licencia", codigos.NO_ES_LICENCIA)
+
+
+@app.post(
+        "/procesa_caratula_bancaria/",
+        tags=["Documentos"],
+        summary="Carátula bancaria o estado de cuenta")
+async def procesa_documento_caratula_bancaria(image: UploadFile = File(...)):
+    """
+    Recibe la carátula del contrato de una cuenta o un estado de cuenta, de cualquier
+    banco, en PDF o imagen y devuelve sus datos en `datos`.
+
+    Mismo sobre que /procesa_ine/. Revisa la CLABE (18 dígitos, dígito de control y clave
+    del banco contra el banco impreso) y la forma del RFC. Si el documento no es una
+    carátula ni un estado de cuenta, responde 234.
+    """
+    return await _procesa_tramite(image, "caratula_bancaria", codigos.NO_ES_CARATULA_BANCARIA)

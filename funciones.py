@@ -7,7 +7,9 @@ import httpx
 import ine
 import ine_atras
 import cedula_panama
+import clasificador
 import pasaporte
+import tramites
 import codigos
 import herramientas
 from fastapi import UploadFile, HTTPException, status
@@ -28,6 +30,12 @@ ENDPOINTS = {
     "ine": "https://us-documentai.googleapis.com/v1/projects/62740263137/locations/us/processors/bf35151f51b51521:process",  # Endpoint INE
     "cedula_panama": f"https://us-documentai.googleapis.com/v1/projects/62740263137/locations/us/processors/{cedula_panama.PROCESSOR_ID}/processorVersions/{cedula_panama.VERSION}:process",  # Processor "unify_cedula_panama"
 }
+
+# Acta de nacimiento, acta y certificado de defunción, licencia y carátula bancaria
+ENDPOINTS.update({
+    clave: f"https://us-documentai.googleapis.com/v1/projects/62740263137/locations/us/processors/{tipo.processor_id}/processorVersions/{tramites.VERSION}:process"
+    for clave, tipo in tramites.TIPOS.items()
+})
 
 # Mapeo de MIME types por tipo de documento
 MIME_TYPES = {
@@ -278,7 +286,8 @@ ARMADORES = {
 }
 
 
-async def _llama_document_ai(contenido: bytes, mime_type: str, doc_type: str) -> dict:
+async def _llama_document_ai(contenido: bytes, mime_type: str, doc_type: str,
+                             token_en_cache: bool = False) -> dict:
     """
     Manda el documento al processor de `doc_type` y devuelve el JSON de Document AI.
 
@@ -289,9 +298,12 @@ async def _llama_document_ai(contenido: bytes, mime_type: str, doc_type: str) ->
     endpoint_url = ENDPOINTS[doc_type]
 
     try:
-        credentials, _ = default(scopes=SCOPES)
-        credentials.refresh(Request())
-        access_token = credentials.token
+        if token_en_cache:
+            access_token = await clasificador.token_guardado()
+        else:
+            credentials, _ = default(scopes=SCOPES)
+            credentials.refresh(Request())
+            access_token = credentials.token
         logger.info(f"Access token obtenido para {doc_type}")
     except Exception as e:
         logger.exception(f"Error al obtener credenciales de Google: {e}")
@@ -482,3 +494,27 @@ async def procesa_pasaporte(contenido: bytes, mime_type: str, clasificacion: Opt
 async def procesa_cedula_panama(contenido: bytes, mime_type: str, clasificacion: Optional[dict] = None):
     """Procesa una cédula de identidad panameña (PDF o imagen)."""
     return await _procesa(contenido, mime_type, "cedula_panama", clasificacion)
+
+
+async def procesa_tramite(contenido: bytes, mime_type: str, clave: str,
+                          clasificacion: Optional[dict] = None, lado: Optional[int] = None):
+    """Procesa uno de los documentos de `tramites.TIPOS`. `lado` son los px del lado largo
+    de la foto como llegó, antes de prepararla."""
+    try:
+        data_json = await _llama_document_ai(contenido, mime_type, clave, token_en_cache=True)
+    except codigos.ErrorAPI as e:
+        if e.desenlace is codigos.LIMITE_PAGINAS:
+            # El mensaje de siempre habla de "la credencial".
+            raise codigos.ErrorAPI(e.desenlace, e.mensaje.replace("de la credencial", "del documento"))
+        raise
+    try:
+        respuesta = tramites.armar_respuesta(clave, data_json.get("document") or {}, lado)
+    except Exception as e:
+        logger.exception(f"Error al procesar respuesta: {e}")
+        raise codigos.ErrorAPI(
+            codigos.ERROR_DOCUMENT_AI,
+            f"Error al procesar la respuesta de Document AI: {e}",
+        )
+    if clasificacion:
+        respuesta["clasificacion"] = clasificacion
+    return respuesta

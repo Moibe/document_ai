@@ -2,6 +2,8 @@
 
     python crear_processor.py clasificador      # el clasificador INE / cédula panameña / otro
     python crear_processor.py cedula_panama     # el extractor de cédula panameña
+    python crear_processor.py clasificador_tramites   # el de actas, certificado, licencia y carátula
+    python crear_processor.py acta_nacimiento   # y cada tipo de tramites.TIPOS
 
 Generaliza lo que antes hacía `crear_clasificador.py` (que ya no existe): el ciclo de vida es el
 MISMO para un clasificador y para un extractor, solo cambia el `type` y el
@@ -26,6 +28,7 @@ la manera normal de ACTUALIZAR el esquema, no solo de crearlo.
 import asyncio
 import logging
 import sys
+from functools import partial
 
 import httpx
 
@@ -47,6 +50,11 @@ def _destinos():
             "tipo": "CUSTOM_CLASSIFICATION_PROCESSOR",
             "esquema": cl.esquema,
         },
+        "clasificador_tramites": {
+            "display_name": cl.DISPLAY_NAME_TRAMITES,
+            "tipo": "CUSTOM_CLASSIFICATION_PROCESSOR",
+            "esquema": cl.esquema_tramites,
+        },
     }
     try:
         import cedula_panama
@@ -64,6 +72,16 @@ def _destinos():
             "tipo": "CUSTOM_EXTRACTION_PROCESSOR",
             "esquema": pasaporte.esquema,
         }
+    except ImportError:
+        pass
+    try:
+        import tramites
+        for clave, tipo in tramites.TIPOS.items():
+            destinos[clave] = {
+                "display_name": tipo.display_name,
+                "tipo": "CUSTOM_EXTRACTION_PROCESSOR",
+                "esquema": partial(tramites.esquema, clave),
+            }
     except ImportError:
         pass
     return destinos

@@ -16,7 +16,9 @@ donde este mismo mecanismo ya está en producción. Las decisiones no obvias de
 aquí (la categoría de escape, `fromStart`, no usar `imagelessMode`) vienen de
 fallos reales medidos en ese proyecto; los comentarios dicen cuáles.
 """
+import asyncio
 import logging
+import threading
 from typing import Any, Dict, Optional
 
 import httpx
@@ -162,17 +164,102 @@ def esquema() -> Dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------------
+# Clasificador de los documentos de trámite (`tramites.py`)
+# --------------------------------------------------------------------------
+#
+# Es OTRO procesador y no más categorías en el de arriba. El esquema vive en Google, no
+# en el repo: agregarle categorías a `rad_clasificador` cambiaría al instante a INE,
+# pasaporte y cédula de Panamá, y también en producción, que usa ese mismo procesador
+# aunque el cambio solo estuviera en la rama dev. Así un acta mandada a /procesa_ine/
+# sigue saliendo como `otro`, igual que siempre.
+DISPLAY_NAME_TRAMITES = "rad_clasificador_tramites"
+CLASIFICADOR_TRAMITES_ID = "dfd72ae8739e4a07"
+
+
+def esquema_tramites() -> Dict[str, Any]:
+    """DocumentSchema del clasificador de trámites.
+
+    El acta y el certificado de defunción hablan de lo mismo y se confunden, así que cada
+    descripción dice quién expide el documento, qué título lleva y qué trae que el otro
+    no. INE y pasaporte van como categorías propias, y no dentro de `otro`, porque son lo
+    que más se parece a una licencia y así la respuesta dice qué se mandó.
+    """
+    def categoria(nombre, titulo, descripcion):
+        return {"name": nombre, "displayName": titulo, "baseTypes": ["document"], "description": descripcion}
+
+    previas = {e["name"]: e for e in esquema()["entityTypes"]}
+    return {
+        "displayName": "Clasificador de documentos de tramite RAD",
+        "description": "Distingue que documento de un tramite es el que entra.",
+        "metadata": {"documentSplitter": False},
+        "entityTypes": [
+            categoria("acta_nacimiento", "Acta de nacimiento",
+                      "Acta de nacimiento expedida por el Registro Civil de México. Lleva el título ACTA DE "
+                      "NACIMIENTO y trae los datos de la persona registrada, los de sus padres y los del registro: "
+                      "oficialía, libro y número de acta. Puede ser el formato nuevo, con identificador electrónico "
+                      "y código QR, o uno antiguo, escrito a máquina o a mano."),
+            categoria("acta_defuncion", "Acta de defunción",
+                      "Acta de defunción expedida por el REGISTRO CIVIL de México. Lleva el título ACTA DE DEFUNCIÓN "
+                      "y los datos del registro: oficialía o juzgado, libro, número de acta y la firma del oficial "
+                      "del Registro Civil. Puede citar el número del certificado de defunción y las causas de la "
+                      "muerte, pero no es el formulario médico de la Secretaría de Salud."),
+            categoria("certificado_defuncion", "Certificado de defunción",
+                      "Certificado de defunción de la SECRETARÍA DE SALUD de México. Lleva el título CERTIFICADO DE "
+                      "DEFUNCIÓN y un folio, y es un formulario médico de preguntas numeradas con casillas, que casi "
+                      "siempre se llena a mano: datos del fallecido, sitio de la defunción, causas de la defunción "
+                      "con su intervalo, informante y médico certificante con su cédula profesional. No lo expide el "
+                      "Registro Civil."),
+            categoria("licencia", "Licencia para conducir",
+                      "Licencia para conducir expedida por el gobierno de un estado de México. Es una tarjeta con "
+                      "la leyenda LICENCIA PARA CONDUCIR, LICENCIA DE CONDUCIR o el tipo de conductor "
+                      "(automovilista, chofer, motociclista), la fotografía del titular, el número de licencia y "
+                      "las fechas de expedición y vencimiento."),
+            categoria("caratula_bancaria", "Carátula bancaria o estado de cuenta",
+                      "Documento de un banco sobre una cuenta de depósito: la carátula del contrato o el estado de "
+                      "cuenta. Trae el nombre del banco, el del titular, el número de cuenta y la CLABE "
+                      "interbancaria de 18 dígitos."),
+            previas[CATEGORIA_INE],
+            previas[CATEGORIA_PASAPORTE],
+            categoria(CATEGORIA_OTRO, "Otro documento",
+                      "Cualquier otro documento: acta de matrimonio, constancia de CURP, cédula profesional, recibo "
+                      "de luz, póliza o solicitud de seguro, formato de reclamación, u otro papel."),
+        ],
+    }
+
+
 def _token() -> str:
     credenciales, _ = default(scopes=SCOPES)
     credenciales.refresh(Request())
     return credenciales.token
 
 
+_credenciales = None
+_candado = threading.Lock()
+
+
+def _token_guardado() -> str:
+    """El mismo token mientras siga vigente (dura una hora), en vez de pedir uno por
+    llamada. Medido en local: pedirlo cuesta unos 2 s."""
+    global _credenciales
+    with _candado:
+        if _credenciales is None:
+            _credenciales, _ = default(scopes=SCOPES)
+        if not _credenciales.valid:
+            _credenciales.refresh(Request())
+        return _credenciales.token
+
+
+async def token_guardado() -> str:
+    """En un hilo aparte: `refresh` es bloqueante y detendría las demás peticiones."""
+    return await asyncio.to_thread(_token_guardado)
+
+
 def _url(api: str, ruta: str) -> str:
     return f"https://{LOCATION}-documentai.googleapis.com/{api}/{ruta}"
 
 
-def cabeceras() -> Dict[str, str]:
+def cabeceras(token: Optional[str] = None) -> Dict[str, str]:
     """
     `x-goog-user-project` es necesario cuando se autentica con credenciales de
     usuario (las de `gcloud`, o sea desarrollo local): Document AI exige un
@@ -181,13 +268,25 @@ def cabeceras() -> Dict[str, str]:
     así que va siempre y el mismo código sirve en los dos lados.
     """
     return {
-        "Authorization": f"Bearer {_token()}",
+        "Authorization": f"Bearer {token or _token()}",
         "Content-Type": "application/json; charset=utf-8",
         "x-goog-user-project": PROJECT_ID,
     }
 
 
-async def clasificar(contenido: bytes, mime_type: str) -> Dict[str, Any]:
+async def clasificar_tramite(contenido: bytes, mime_type: str) -> Dict[str, Any]:
+    """Lo mismo que `clasificar`, con las categorías de los documentos de trámite."""
+    try:
+        token = await token_guardado()
+    except Exception as e:
+        # Igual que en `clasificar`: sin clasificador se sigue, y la extracción dirá 503.
+        logger.exception(f"Sin token para clasificar: {e}")
+        return {"categoria": None, "confianza": None}
+    return await clasificar(contenido, mime_type, CLASIFICADOR_TRAMITES_ID, token)
+
+
+async def clasificar(contenido: bytes, mime_type: str,
+                     procesador: str = CLASIFICADOR_ID, token: Optional[str] = None) -> Dict[str, Any]:
     """Pregunta al clasificador qué es el documento.
 
     Devuelve {"categoria": str|None, "confianza": float|None}. `categoria` es
@@ -200,11 +299,11 @@ async def clasificar(contenido: bytes, mime_type: str) -> Dict[str, Any]:
     """
     import base64
 
-    if CLASIFICADOR_ID.startswith("REEMPLAZAR"):
+    if procesador.startswith("REEMPLAZAR"):
         logger.warning("El clasificador no está configurado; se omite la clasificación.")
         return {"categoria": None, "confianza": None}
 
-    recurso = f"{PADRE}/processors/{CLASIFICADOR_ID}"
+    recurso = f"{PADRE}/processors/{procesador}"
     if VERSION:
         recurso = f"{recurso}/processorVersions/{VERSION}"
 
@@ -222,7 +321,7 @@ async def clasificar(contenido: bytes, mime_type: str) -> Dict[str, Any]:
         async with httpx.AsyncClient(timeout=60.0) as cliente:
             respuesta = await cliente.post(
                 _url("v1", f"{recurso}:process"),
-                headers=cabeceras(),
+                headers=cabeceras(token),
                 json=cuerpo,
             )
             respuesta.raise_for_status()

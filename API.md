@@ -22,8 +22,10 @@ curl -X POST http://SERVIDOR_RAD/procesa_ine_ambas/ \
      -F "frente=@anverso.jpg" -F "atras=@reverso.jpg"
 ```
 
-Esta guía cubre la **credencial para votar (INE)**. Los demás endpoints se listan abajo, pero su
-cuerpo aún no se documenta aquí.
+Esta guía cubre la **credencial para votar (INE)** y los **documentos de trámite**: actas de
+nacimiento y de defunción, certificado de defunción, licencia para conducir y carátula bancaria
+([su sección](#documentos-de-tramite)). Los demás endpoints se listan abajo, pero su cuerpo aún no se
+documenta aquí.
 
 [TOC]
 
@@ -38,6 +40,11 @@ cuerpo aún no se documenta aquí.
 | `POST /procesa_ine_atras/` | Solo el reverso: lee y verifica la MRZ |
 | `POST /procesa_pasaporte/` | Pasaporte. Mismo sobre (`codigo`, `estado`, `mensaje`); si el documento no es un pasaporte responde `225` |
 | `POST /procesa_cedula_panama/` | Cédula de identidad panameña. Mismo sobre; si el documento no es una cédula panameña responde `226` |
+| `POST /procesa_acta_nacimiento/` | Acta de nacimiento, de formato nuevo o antiguo. Si no lo es, responde `230` |
+| `POST /procesa_acta_defuncion/` | Acta de defunción del **Registro Civil**. Si no lo es, responde `231` |
+| `POST /procesa_certificado_defuncion/` | Certificado de defunción de la **Secretaría de Salud**. Si no lo es, responde `232` |
+| `POST /procesa_licencia/` | Licencia para conducir de cualquier estado. Si no lo es, responde `233` |
+| `POST /procesa_caratula_bancaria/` | Carátula de contrato o estado de cuenta. Si no lo es, responde `234` |
 | `POST /procesa_fm/`, `/procesa_csf/`, `/procesa_cedula/` | Endpoints anteriores, cada uno con su respuesta propia (no usan el sobre de esta guía) |
 | `GET /health` | `200` con `{"status": "ok"}`. No toca el motor de lectura: un `200` aquí **no** garantiza que el procesamiento funcione |
 
@@ -170,6 +177,11 @@ sobre `227`. Por eso dos archivos **invertidos** responden `228`.
 | `224` | `LIMITE_PAGINAS` | 200 | Más páginas de las que se procesan en una llamada: enviar solo las de la credencial |
 | `227` | `NO_ES_REVERSO_INE` | 200 | El archivo de `atras` no trae la MRZ: casi siempre mandaron el frente dos veces |
 | `228` | `ES_REVERSO_INE` | 200 | El archivo de `frente` es un reverso: casi siempre los archivos vienen invertidos |
+| `230` | `NO_ES_ACTA_NACIMIENTO` | 200 | El documento no es un acta de nacimiento. No se extrajo nada |
+| `231` | `NO_ES_ACTA_DEFUNCION` | 200 | No es un acta de defunción. Si es el certificado de la Secretaría de Salud, va en su endpoint |
+| `232` | `NO_ES_CERTIFICADO_DEFUNCION` | 200 | No es un certificado de defunción. Si es el acta del Registro Civil, va en su endpoint |
+| `233` | `NO_ES_LICENCIA` | 200 | El documento no es una licencia para conducir |
+| `234` | `NO_ES_CARATULA_BANCARIA` | 200 | El documento no es una carátula bancaria ni un estado de cuenta |
 | `400` | `ARCHIVO_NO_SOPORTADO` | 400 | Tipo de archivo no aceptado o sin declarar: convertir a PDF o imagen y declarar su tipo |
 | `401` | `LLAVE_INVALIDA` | 401 | Falta la cabecera `X-API-Key`, la llave no existe o fue revocada (el `mensaje` dice cuál): corregir la llave; reintentar igual no sirve |
 | `422` | `PETICION_INVALIDA` | 422 | Corregir la llamada (falta un campo o no es `multipart/form-data`) |
@@ -180,8 +192,8 @@ sobre `227`. Por eso dos archivos **invertidos** responden `228`.
 
 **Los `2xx` responden HTTP 200 y las fallas responden con HTTP igual a `codigo`.** "No es una
 INE" es HTTP 200 a propósito: la API hizo su trabajo, y el resultado de ese trabajo fue que el
-documento no era del tipo esperado. Los `21x` son "sí se extrajo" y los `22x` "se evaluó pero no
-se extrajo". Los números `210`–`228` se eligieron entre los que HTTP no tiene asignados, para que
+documento no era del tipo esperado. Los `21x` son "sí se extrajo" y los `22x` y `23x` "se evaluó pero no
+se extrajo". Los números `210`–`234` se eligieron entre los que HTTP no tiene asignados, para que
 ninguno se confunda con un `201 Created` o un `202 Accepted`.
 
 **Los rechazos dicen qué archivo fue.** En este endpoint, los mensajes de `400`, `220`, `221`,
@@ -487,6 +499,358 @@ curl -X POST http://SERVIDOR_RAD/procesa_ine/ -F "image=@anverso.jpg;type=image/
 ```bash
 curl -X POST http://SERVIDOR_RAD/procesa_ine_atras/ -F "image=@reverso.jpg;type=image/jpeg"
 ```
+
+---
+
+## Documentos de trámite
+
+Cinco endpoints con el mismo contrato: `/procesa_acta_nacimiento/`, `/procesa_acta_defuncion/`,
+`/procesa_certificado_defuncion/`, `/procesa_licencia/` y `/procesa_caratula_bancaria/`.
+
+- Un archivo, en el campo **`image`**, con los mismos tipos y reglas que `/procesa_ine/`, y la llave en
+  `X-API-Key`.
+- Mismo sobre: `codigo`, `estado`, `mensaje`, `validacion`, `avisos` y `clasificacion`, con el mismo
+  significado. Los datos van en **`datos`**.
+- `clasificacion.categoria` puede ser `acta_nacimiento`, `acta_defuncion`, `certificado_defuncion`,
+  `licencia`, `caratula_bancaria`, `ine`, `pasaporte`, `otro`, `hoja_en_blanco` o `null`.
+- Configura un timeout de **120 segundos**. Tiempos medidos abajo.
+
+```bash
+curl -X POST http://SERVIDOR_RAD/procesa_acta_nacimiento/ \
+  -H "X-API-Key: rad_…" \
+  -F "image=@acta.jpg;type=image/jpeg"
+```
+
+> **El acta y el certificado de defunción son documentos distintos.** El acta la expide el Registro
+> Civil y trae oficialía, libro y número de acta. El certificado es el formulario médico de la
+> Secretaría de Salud, casi siempre llenado a mano. Mandar uno al endpoint del otro responde `231` o
+> `232`, y `clasificacion.categoria` dice cuál era.
+
+### La foto
+
+- **Recorta de la foto original, no de una copia reducida.** RAD endereza la foto y agranda los recortes
+  chicos, pero no puede recuperar letras que ya no se distinguen. Una credencial en una foto de una mesa
+  completa mide apenas 300 a 550 px, y a ese tamaño los números salen mal.
+- Lado largo mínimo recomendado: **1000 px** en la licencia y **700 px** en los demás. Por debajo se
+  procesa igual, pero lleva un aviso y sale `211`.
+- Un recorte por documento. Si en el recorte asoman otros papeles encimados, puede responder `23x`.
+
+### Reglas de `datos`
+
+- **Un dato que no se leyó no aparece.** Tampoco aparece si lo que se leyó fue la etiqueta del formulario
+  (`PRIMER Y SEGUNDO APELLIDO`), o si el valor no está en el texto del documento; esto último deja un aviso.
+- **Las fechas (`fecha_*` y `vigencia`) van en ISO `AAAA-MM-DD`**, aunque vengan con letra. Una fecha que no
+  existe (`30/02/1950`) no se entrega y sale como discrepancia. Una a medio leer, o con año de dos dígitos,
+  tampoco se entrega y sale como aviso.
+- `curp`, `rfc` y `clabe` van sin espacios ni guiones. Lo demás, como viene escrito: `sexo` puede llegar
+  como `HOMBRE`, `MASCULINO` o `H`.
+- **`datos.no_impresos`** aparece solo cuando el papel no trae un dato que se necesita para comprobar
+  (`curp`, `fecha_nacimiento`). Si falta el dato y **no** está en esta lista, es que no se pudo leer.
+
+### Qué se comprueba
+
+| Comprobación | Dónde |
+|---|---|
+| CURP: forma, dígito verificador, y contra el nombre | Todos menos la carátula. En el acta de nacimiento, también la de los progenitores si viene |
+| CURP contra fecha de nacimiento y sexo | Actas y certificado |
+| `fecha_nacimiento` ≤ `fecha_registro` | Acta de nacimiento |
+| `fecha_nacimiento` ≤ `fecha_defuncion` ≤ `fecha_registro` | Acta de defunción |
+| `fecha_nacimiento` ≤ `fecha_defuncion` | Certificado de defunción |
+| `fecha_expedicion` ≤ `vigencia` | Licencia |
+| CLABE: 18 dígitos, dígito de control, y clave de banco contra el banco impreso | Carátula |
+| RFC: forma | Carátula, si viene |
+
+**Los datos principales nunca dejan salir `200` si faltan**: nombre, primer apellido y CURP en actas y
+certificado; nombre y CURP en la licencia; titular y CLABE en la carátula. Quedan en
+`validacion.sin_verificar` con el motivo, y el código es `212`, o `211` si además hay avisos:
+
+```text
+curp (el documento no la trae impresa)
+curp (no se pudo leer)
+```
+
+Lo primero es normal en un acta antigua y en muchas licencias: pedir otra foto no lo arregla. Lo segundo
+sí suele arreglarse con otra foto. Ante la duda (el recorte no trae el encabezado, la foto es muy chica)
+se dice lo segundo.
+
+Otros avisos propios de estos documentos:
+
+| Aviso | Qué significa |
+|---|---|
+| `datos.curp corregido: se leyó '...OO' y ... es '...00'` | La lectura confundió O con 0 (o I con 1). Se corrige solo en posiciones que no admiten otra cosa y, en la CURP, si cuadra su dígito verificador |
+| `datos.X: se descartó '...' porque no está en el texto leído` | El lector propuso un valor que no está en el documento |
+| `datos.X: se leyeron 2 valores distintos y se conservó el primero` | El archivo puede traer más de un documento |
+
+### `POST /procesa_acta_nacimiento/`
+
+Datos: `nombres`, `primer_apellido`, `segundo_apellido`, `sexo`, `fecha_nacimiento`, `lugar_nacimiento`,
+`curp`, `progenitor_1_nombre`, `progenitor_1_curp`, `progenitor_1_nacionalidad`, `progenitor_2_nombre`,
+`progenitor_2_curp`, `progenitor_2_nacionalidad`, `entidad_registro`, `municipio_registro`, `oficialia`,
+`libro`, `numero_acta`, `fecha_registro`, `identificador_electronico`.
+
+Los progenitores van en el orden en que aparecen en el acta.
+
+Ejemplo, con una hoja ficticia:
+
+```json
+{
+  "codigo": 200,
+  "estado": "PROCESADO",
+  "mensaje": "El documento se procesó y todas las comprobaciones cuadraron.",
+  "datos": {
+    "nombres": "MARÍA DEL CARMEN",
+    "primer_apellido": "QUINTANILLA",
+    "segundo_apellido": "NÚÑEZ",
+    "sexo": "MUJER",
+    "fecha_nacimiento": "1969-05-03",
+    "lugar_nacimiento": "ZAPOPAN, JALISCO",
+    "curp": "QUNC690503MJCNXR00",
+    "progenitor_1_nombre": "EVARISTO QUINTANILLA ROBLEDO",
+    "progenitor_1_nacionalidad": "MEXICANA",
+    "progenitor_2_nombre": "OFELIA NÚÑEZ BARRAGÁN",
+    "progenitor_2_nacionalidad": "MEXICANA",
+    "entidad_registro": "JALISCO",
+    "municipio_registro": "ZAPOPAN",
+    "oficialia": "0003",
+    "libro": "2",
+    "numero_acta": "00418",
+    "fecha_registro": "1969-05-21",
+    "identificador_electronico": "14039000120210045871"
+  },
+  "validacion": {
+    "ok": true,
+    "completo": true,
+    "coincidencias": [
+      "curp (dígito verificador)",
+      "fecha_nacimiento (curp)",
+      "sexo (curp)",
+      "nombre (curp, iniciales)",
+      "fechas (fecha_nacimiento <= fecha_registro)"
+    ],
+    "discrepancias": [],
+    "sin_verificar": []
+  },
+  "avisos": [],
+  "clasificacion": {"categoria": "acta_nacimiento", "confianza": 0.999966, "caracteres_leidos": 1161}
+}
+```
+
+### `POST /procesa_acta_defuncion/`
+
+Datos: `nombres`, `primer_apellido`, `segundo_apellido`, `sexo`, `edad`, `estado_civil`, `nacionalidad`,
+`fecha_nacimiento`, `curp`, `fecha_defuncion`, `lugar_defuncion`, `folio_certificado_defuncion`,
+`conyuge_nombre`, `declarante_nombre`, `declarante_parentesco`, `entidad_registro`, `municipio_registro`,
+`oficialia`, `libro`, `numero_acta`, `fecha_registro`, `identificador_electronico`.
+
+Muchas actas no imprimen la fecha de nacimiento. Entonces la CURP no se puede contrastar contra ella y el
+mejor resultado posible es `212`, con `fecha_nacimiento` en `no_impresos`.
+
+Ejemplo, con una hoja ficticia:
+
+```json
+{
+  "codigo": 200,
+  "estado": "PROCESADO",
+  "mensaje": "El documento se procesó y todas las comprobaciones cuadraron.",
+  "datos": {
+    "nombres": "EVARISTO",
+    "primer_apellido": "QUINTANILLA",
+    "segundo_apellido": "ROBLEDO",
+    "sexo": "HOMBRE",
+    "edad": "87 AÑOS",
+    "estado_civil": "CASADO",
+    "nacionalidad": "MEXICANA",
+    "fecha_nacimiento": "1938-08-14",
+    "curp": "QURE380814HJCNBV03",
+    "fecha_defuncion": "2026-03-09",
+    "lugar_defuncion": "GUADALAJARA, JALISCO",
+    "folio_certificado_defuncion": "260145873",
+    "conyuge_nombre": "OFELIA NÚÑEZ BARRAGÁN",
+    "declarante_nombre": "MARÍA DEL CARMEN QUINTANILLA NÚÑEZ",
+    "declarante_parentesco": "HIJA",
+    "entidad_registro": "JALISCO",
+    "municipio_registro": "GUADALAJARA",
+    "oficialia": "0002",
+    "libro": "5",
+    "numero_acta": "01873",
+    "fecha_registro": "2026-03-10",
+    "identificador_electronico": "14039000220260001234"
+  },
+  "validacion": {
+    "ok": true,
+    "completo": true,
+    "coincidencias": [
+      "curp (dígito verificador)",
+      "fecha_nacimiento (curp)",
+      "sexo (curp)",
+      "nombre (curp, iniciales)",
+      "fechas (fecha_nacimiento <= fecha_defuncion)",
+      "fechas (fecha_defuncion <= fecha_registro)"
+    ],
+    "discrepancias": [],
+    "sin_verificar": []
+  },
+  "avisos": [],
+  "clasificacion": {"categoria": "acta_defuncion", "confianza": 0.9999585, "caracteres_leidos": 1161}
+}
+```
+
+### `POST /procesa_certificado_defuncion/`
+
+Datos: `folio`, `nombres`, `primer_apellido`, `segundo_apellido`, `curp`, `sexo`, `nacionalidad`,
+`fecha_nacimiento`, `edad`, `estado_civil`, `fecha_defuncion`, `hora_defuncion`, `lugar_defuncion`,
+`causas_defuncion`, `informante_nombre`, `informante_parentesco`, `certificante_nombre`,
+`certificante_cedula`.
+
+`causas_defuncion` es una **lista**. `sexo` y `estado_civil` salen de la casilla marcada: `Hombre`,
+`Mujer`; `Soltero`, `Casado`, `Unión libre`, `Divorciado`, `Separado`, `Viudo`; o `Se ignora`.
+
+Ejemplo, con una hoja ficticia:
+
+```json
+{
+  "codigo": 200,
+  "estado": "PROCESADO",
+  "mensaje": "El documento se procesó y todas las comprobaciones cuadraron.",
+  "datos": {
+    "folio": "260145873",
+    "nombres": "Evaristo",
+    "primer_apellido": "Quintanilla",
+    "segundo_apellido": "Robledo",
+    "curp": "QURE380814HJCNBV03",
+    "sexo": "Hombre",
+    "nacionalidad": "Mexicana",
+    "fecha_nacimiento": "1938-08-14",
+    "edad": "87 años",
+    "estado_civil": "Casado",
+    "fecha_defuncion": "2026-03-09",
+    "hora_defuncion": "04:35",
+    "lugar_defuncion": "Calle Ejemplo 00",
+    "causas_defuncion": [
+      "Choque séptico",
+      "Neumonía adquirida en la comunidad",
+      "Diabetes mellitus tipo 2"
+    ],
+    "informante_nombre": "Ma. del Carmen Quintanilla",
+    "informante_parentesco": "Hija",
+    "certificante_nombre": "Dr. Iván Sotelo Prado",
+    "certificante_cedula": "7412098"
+  },
+  "validacion": {
+    "ok": true,
+    "completo": true,
+    "coincidencias": [
+      "curp (dígito verificador)",
+      "fecha_nacimiento (curp)",
+      "sexo (curp)",
+      "nombre (curp, iniciales)",
+      "fechas (fecha_nacimiento <= fecha_defuncion)"
+    ],
+    "discrepancias": [],
+    "sin_verificar": []
+  },
+  "avisos": [],
+  "clasificacion": {"categoria": "certificado_defuncion", "confianza": 0.99936515, "caracteres_leidos": 1771}
+}
+```
+
+### `POST /procesa_licencia/`
+
+Datos: `nombre_completo`, `curp`, `numero_licencia`, `tipo`, `fecha_expedicion`, `vigencia`, `antiguedad`,
+`entidad`.
+
+En una licencia **permanente** no hay fecha de vencimiento: `vigencia` no aparece y `coincidencias` trae
+`vigencia (permanente, sin fecha de vencimiento)`. RAD no revisa si la licencia ya venció: compara
+`vigencia` contra tu fecha.
+
+Ejemplo, con una hoja ficticia:
+
+```json
+{
+  "codigo": 200,
+  "estado": "PROCESADO",
+  "mensaje": "El documento se procesó y todas las comprobaciones cuadraron.",
+  "datos": {
+    "nombre_completo": "EVARISTO QUINTANILLA ROBLEDO",
+    "curp": "QURE380814HJCNBV03",
+    "numero_licencia": "J04418827",
+    "tipo": "A AUTOMOVILISTA",
+    "fecha_expedicion": "2024-06-18",
+    "vigencia": "2028-06-18",
+    "entidad": "JALISCO"
+  },
+  "validacion": {
+    "ok": true,
+    "completo": true,
+    "coincidencias": [
+      "curp (dígito verificador)",
+      "nombre (curp, iniciales)",
+      "fechas (fecha_expedicion <= vigencia)"
+    ],
+    "discrepancias": [],
+    "sin_verificar": []
+  },
+  "avisos": [],
+  "clasificacion": {"categoria": "licencia", "confianza": 0.99999917, "caracteres_leidos": 237}
+}
+```
+
+### `POST /procesa_caratula_bancaria/`
+
+Datos: `titular`, `rfc`, `clabe`, `banco`, `numero_cuenta`, `tipo_cuenta`, `fecha_documento`.
+
+`fecha_documento` es la de corte o expedición; si solo viene un periodo, su último día. El banco se
+contrasta contra el listado de instituciones de Banxico. Un banco que no está en él no se acusa: queda en
+`sin_verificar`.
+
+Ejemplo, con una hoja ficticia:
+
+```json
+{
+  "codigo": 200,
+  "estado": "PROCESADO",
+  "mensaje": "El documento se procesó y todas las comprobaciones cuadraron.",
+  "datos": {
+    "titular": "MARÍA DEL CARMEN QUINTANILLA NÚÑEZ",
+    "rfc": "QUNC690503AB1",
+    "clabe": "012320015392847168",
+    "banco": "BBVA México",
+    "numero_cuenta": "1539284716",
+    "tipo_cuenta": "Cuenta de débito",
+    "fecha_documento": "2026-11-30"
+  },
+  "validacion": {
+    "ok": true,
+    "completo": true,
+    "coincidencias": [
+      "clabe (dígito de control)",
+      "clabe (clave del banco)",
+      "rfc (formato)"
+    ],
+    "discrepancias": [],
+    "sin_verificar": []
+  },
+  "avisos": [],
+  "clasificacion": {"categoria": "caratula_bancaria", "confianza": 0.99999774, "caracteres_leidos": 792}
+}
+```
+
+### Tiempo de respuesta de estos endpoints
+
+Medido con una petición a la vez, desde una computadora de oficina y con fotos de prueba. Casi todo es
+la espera al motor de lectura, que se consulta dos veces (clasificar y extraer) y tarda más cuanto más
+pesa la foto:
+
+| Endpoint | Recorte (hasta 0.3 MB) | Foto completa de 12 MP (1 a 1.6 MB) |
+|---|---|---|
+| `/procesa_acta_nacimiento/` | 9 a 13 s | 14 s |
+| `/procesa_acta_defuncion/` | 9 a 11 s | 13 s |
+| `/procesa_certificado_defuncion/` | 8 a 11 s | 17 s |
+| `/procesa_licencia/` | 7 a 10 s | 9 s |
+| `/procesa_caratula_bancaria/` | 10 a 12 s | 15 s |
+
+Varias peticiones a la vez tardan más cada una: con cinco simultáneas se midieron de 5 a 23 s. Un `502` es
+pasajero: reintenta con el mismo archivo.
 
 ---
 

@@ -27,7 +27,7 @@ SOBRE LA NUMERACIÓN, que es deliberada:
     220-221) para que ninguno sea un falso amigo de `201 Created` o de
     `202 Accepted`. La única excepción es el 200, que se queda para "todo bien"
     porque es el número que todo mundo lee así.
-  - Los `21x` son "sí se extrajo" y los `22x` "se evaluó pero no se extrajo"
+  - Los `21x` son "sí se extrajo" y los `22x` y `23x` "se evaluó pero no se extrajo"
     (no era una INE, venía en blanco, el archivo estaba dañado, traía
     contraseña). Todos ellos responden HTTP 200 porque la API SÍ hizo su
     trabajo: evaluar el documento y concluir que no se puede procesar es un
@@ -100,6 +100,29 @@ ES_REVERSO_INE = Desenlace(
     228, "ES_REVERSO_INE",
     "El archivo enviado como anverso es el reverso de la INE: trae la zona de lectura "
     "mecánica (MRZ) pero ningún dato del frente. Envía el frente, o usa el endpoint del reverso.")
+
+# "No es el documento de este endpoint" para los trámites (`tramites.py`). Van en 23x
+# porque en 22x solo quedaba libre el 229 y son cinco. Significan lo mismo que 220, 225 y
+# 226: se evaluó y no se extrajo.
+NO_ES_ACTA_NACIMIENTO = Desenlace(
+    230, "NO_ES_ACTA_NACIMIENTO",
+    "El documento no es un acta de nacimiento. No se extrajo ningún dato.")
+
+NO_ES_ACTA_DEFUNCION = Desenlace(
+    231, "NO_ES_ACTA_DEFUNCION",
+    "El documento no es un acta de defunción del Registro Civil. No se extrajo ningún dato.")
+
+NO_ES_CERTIFICADO_DEFUNCION = Desenlace(
+    232, "NO_ES_CERTIFICADO_DEFUNCION",
+    "El documento no es un certificado de defunción de la Secretaría de Salud. No se extrajo ningún dato.")
+
+NO_ES_LICENCIA = Desenlace(
+    233, "NO_ES_LICENCIA",
+    "El documento no es una licencia para conducir. No se extrajo ningún dato.")
+
+NO_ES_CARATULA_BANCARIA = Desenlace(
+    234, "NO_ES_CARATULA_BANCARIA",
+    "El documento no es una carátula bancaria ni un estado de cuenta. No se extrajo ningún dato.")
 
 LIMITE_PAGINAS = Desenlace(
     224, "LIMITE_PAGINAS",
@@ -197,6 +220,8 @@ TODOS = (
     PROCESADO, PROCESADO_CON_DISCREPANCIAS, PROCESADO_CON_AVISOS,
     PROCESADO_INCOMPLETO, NO_ES_INE, HOJA_EN_BLANCO,
     ARCHIVO_CORRUPTO, PDF_PROTEGIDO, LIMITE_PAGINAS, NO_ES_PASAPORTE, NO_ES_CEDULA_PANAMA, NO_ES_REVERSO_INE, ES_REVERSO_INE,
+    NO_ES_ACTA_NACIMIENTO, NO_ES_ACTA_DEFUNCION, NO_ES_CERTIFICADO_DEFUNCION, NO_ES_LICENCIA,
+    NO_ES_CARATULA_BANCARIA,
     ARCHIVO_NO_SOPORTADO, LLAVE_INVALIDA, PETICION_INVALIDA, CUOTA_EXCEDIDA,
     ERROR_INTERNO, ERROR_DOCUMENT_AI, SIN_CREDENCIALES,
 )
