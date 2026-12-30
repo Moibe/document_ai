@@ -352,13 +352,21 @@ def parsear_mrz(texto: str) -> Dict[str, Any]:
     return resultado
 
 
-def _nombre_para_clave(nombre: str) -> str:
+def _nombre_para_clave(nombre: str, saltar_particulas: bool = False) -> str:
     """
     Nombre de pila que usan la CURP y la clave de elector: cuando el primero es
     MARÍA o JOSÉ y hay otro, se usa el segundo ('MARIA VALENTINA' -> VALENTINA).
+
+    Con `saltar_particulas` tampoco cuentan DE, DEL, LA, LOS...: 'MARIA DEL CARMEN'
+    -> CARMEN. Es la regla de RENAPO para la CURP (reglas de asignación, 1.7 y su
+    ejemplo 'MA. DE LOS ANGELES MORENO SANCHEZ', que codifica la N de ANGELES). Para la
+    clave de elector no se encontró regla publicada; por eso quien compara acepta las
+    dos derivaciones.
     """
-    partes = re.sub(r"[^A-ZÑ ]", "", _sin_acentos_salvo_enie(nombre)).split()
-    if len(partes) > 1 and partes[0] in ("MARIA", "MA", "JOSE", "J"):
+    partes = re.sub(r"[^A-ZÑ ]", "", _sin_acentos_salvo_enie(nombre).replace(".", " ")).split()
+    if saltar_particulas:
+        partes = [p for p in partes if p not in PARTICULAS] or partes
+    if len(partes) > 1 and partes[0] in ("MARIA", "MA", "M", "JOSE", "J"):
         return partes[1]
     return partes[0] if partes else ""
 
@@ -368,8 +376,8 @@ def _nombre_para_clave(nombre: str) -> str:
 # --------------------------------------------------------------------------
 
 # Preposiciones, contracciones y conjunciones que la CURP no cuenta cuando un
-# apellido es compuesto ('DE LA CRUZ' se codifica como 'CRUZ').
-PARTICULAS_APELLIDO = {
+# apellido o un nombre es compuesto ('DE LA CRUZ' se codifica como 'CRUZ').
+PARTICULAS = {
     "DA", "DAS", "DE", "DEL", "DER", "DI", "DIE", "DD", "EL", "LA", "LOS", "LAS",
     "LE", "LES", "MAC", "MC", "VAN", "VON", "Y",
 }
@@ -390,7 +398,7 @@ def _iniciales_clave(palabra: str, saltar_particulas: bool = False) -> str:
     texto = re.sub(r"[^A-ZÑ ]", "", _sin_acentos_salvo_enie(palabra))
     if saltar_particulas:
         palabras = texto.split()
-        while len(palabras) > 1 and palabras[0] in PARTICULAS_APELLIDO:
+        while len(palabras) > 1 and palabras[0] in PARTICULAS:
             palabras.pop(0)
         texto = palabras[0] if palabras else ""
     limpia = re.sub(r"[^A-ZÑ]", "", texto)
@@ -420,7 +428,7 @@ def _derivar_iniciales(paterno: Any, materno: Any, nombre: Any, saltar: bool = F
     trae la MRZ."""
     return (_iniciales_clave(paterno, saltar)
             + _iniciales_clave(materno, saltar)
-            + _iniciales_clave(_nombre_para_clave(nombre), saltar))
+            + _iniciales_clave(_nombre_para_clave(nombre, saltar), saltar))
 
 
 def _derivaciones(paterno: Any, materno: Any, nombre: Any) -> set:
@@ -759,10 +767,10 @@ def validar(frente: Dict[str, Any], mrz: Dict[str, Any]) -> Dict[str, Any]:
     # --- contra la clave de elector ---
     if len(clave) == 18:
         esperadas_curp = _iniciales_desde_curp(curp)
-        # Un apellido compuesto ('DE LA CRUZ') se codifica con su primera palabra
-        # significativa, no con la cadena entera. Se aceptan las dos derivaciones
-        # para no depender de recordar la regla exacta de cada institución: una
-        # coincidencia con cualquiera basta, y para los apellidos de una palabra
+        # Un apellido o nombre compuesto ('DE LA CRUZ', 'MARIA DEL CARMEN') se codifica
+        # con su primera palabra significativa, no con la cadena entera. Se aceptan las
+        # dos derivaciones para no depender de recordar la regla exacta de cada institución: una
+        # coincidencia con cualquiera basta, y para los que no llevan partículas
         # las dos son idénticas, así que el resto no cambia. Lo mismo con la Ñ:
         # la CURP la escribe X y se acepta también N (ver _concuerda).
         alternativas = _derivaciones(frente.get("apellido_paterno"),
@@ -771,7 +779,7 @@ def validar(frente: Dict[str, Any], mrz: Dict[str, Any]) -> Dict[str, Any]:
         # La que se muestra en los mensajes, con la regla de la CURP.
         esperadas_nombre = _derivar_iniciales(frente.get("apellido_paterno"),
                                               frente.get("apellido_materno"),
-                                              frente.get("nombre")).replace("Ñ", "X")
+                                              frente.get("nombre"), True).replace("Ñ", "X")
 
         def del_nombre(codigo: str) -> bool:
             return any(_concuerda(codigo, d) for d in alternativas)

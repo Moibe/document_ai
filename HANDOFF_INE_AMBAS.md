@@ -702,8 +702,8 @@ en el diccionario.
 - Si mide 18:
   1. `esperadas_curp` = `curp[0] + curp[13] + curp[2] + curp[14] + curp[3] + curp[15]` si la CURP
      tiene al menos 16 caracteres; si no, cadena vacía.
-  2. `derivadas(saltar)` = `iniciales(ap_f, saltar) + iniciales(am_f, saltar) + iniciales(nombre_clave(nombre), saltar)`.
-     Pueden traer `Ñ`. `esperadas_nombre = derivadas(falso)` con cada `Ñ` cambiada por `X` (solo
+  2. `derivadas(saltar)` = `iniciales(ap_f, saltar) + iniciales(am_f, saltar) + iniciales(nombre_clave(nombre, saltar), saltar)`.
+     Pueden traer `Ñ`. `esperadas_nombre = derivadas(verdadero)` con cada `Ñ` cambiada por `X` (solo
      para los mensajes). `alternativas` = el conjunto de `derivadas(falso)` y `derivadas(verdadero)`
      que midan 6, **con su `Ñ`**.
      `concuerda(codigo, d)`: misma longitud y, posición por posición, el mismo carácter, o `d` trae
@@ -730,9 +730,11 @@ palabra y quedarse con la primera; dejar solo `A-Z` y `Ñ`. La `Ñ` cuenta como 
 **primera letra** más la **primera consonante** de las siguientes (vacío si no hay).
 Partículas: `DA DAS DE DEL DER DI DIE DD EL LA LOS LAS LE LES MAC MC VAN VON Y`.
 
-**`nombre_clave(nombre)`**: mayúsculas sin acentos conservando la `Ñ`, solo `A-Z`, `Ñ` y espacio, partir en palabras; si
-hay más de una y la primera es `MARIA`, `MA`, `JOSE` o `J`, la segunda; si no, la primera; vacío
-si no hay palabras. (`MARIA VALENTINA` da `VALENTINA`.)
+**`nombre_clave(nombre, saltar)`**: mayúsculas sin acentos conservando la `Ñ`, el punto se vuelve
+espacio, solo `A-Z`, `Ñ` y espacio, partir en palabras; si `saltar`, **quitar todas las partículas**
+(salvo que no quede ninguna palabra); si hay más de una y la primera es `MARIA`, `MA`, `M`, `JOSE` o
+`J`, la segunda; si no, la primera; vacío si no hay palabras. (`MARIA VALENTINA` da `VALENTINA`;
+`MARIA DEL CARMEN` da `CARMEN` con `saltar` y `DEL` sin él.)
 
 **Bloque 4, el domicilio.** Si `frente.domicilio` existe: se comprueba que el código postal caiga
 en el estado, comparando sus **dos primeros dígitos** contra el rango de prefijos de SEPOMEX del
@@ -807,7 +809,7 @@ se cumplen todas**:
 - La CURP o la clave de elector, que son lectura independiente de la MRZ, codifican las iniciales
   del orden de la MRZ y **no** las del orden del frente. Los *testigos* son `esperadas_curp` (8.3,
   bloque 3) y `clave[:6]` si la clave mide 18, los que midan 6. `derivadas(p, m, n)` es el conjunto
-  de `iniciales(p) + iniciales(m) + iniciales(nombre_clave(n))`, con y sin saltar partículas, que
+  de `iniciales(p) + iniciales(m) + iniciales(nombre_clave(n, saltar))`, con y sin saltar partículas, que
   midan 6. La condición es que **algún testigo concuerde con alguna de `derivadas(<los nuevos>)`**
   y **ningún testigo concuerde con alguna de `derivadas(<los leídos>)`**, con `concuerda` del
   bloque 3 (la `Ñ` acepta `X` o `N`). Sin testigos no se hace nada: sin esa segunda fuente

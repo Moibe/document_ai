@@ -875,5 +875,9 @@ irreversible, `200` debería ser condición necesaria, no suficiente.
 validación lo toma en cuenta, y en la clave de elector acepta X o N en esa posición. Si el OCR
 pierde la tilde (`PENA`), el nombre ya no coincide con la CURP y sale como discrepancia.
 
+**Nombres con partículas.** En `MARÍA DEL CARMEN` o `MA. DE LOS ÁNGELES`, la CURP codifica `CARMEN` y
+`ÁNGELES`: no cuentan `MARÍA`, `JOSÉ` ni sus abreviaturas cuando hay otro nombre, ni `DE`, `DEL`, `LA`,
+`LOS`. La validación lo toma en cuenta.
+
 **El escaneo manda.** La diferencia entre un documento que sale limpio y uno que sale a medias es
 casi siempre la calidad de la imagen: resolución, contraste y que la cara entre completa y derecha.

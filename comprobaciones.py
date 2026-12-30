@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from ine import (
-    PARTICULAS_APELLIDO,
+    PARTICULAS,
     _concuerda,
     _iniciales_clave,
     _iniciales_desde_curp,
@@ -265,7 +265,7 @@ def _pila(nombre: Any) -> str:
     """Nombre de pila que codifica la CURP: sin partículas y, si el primero es MARÍA o
     JOSÉ y hay otro, el segundo ('MARÍA DEL CARMEN' -> CARMEN)."""
     palabras = re.sub(r"[^A-ZÑ ]", " ", _sin_acentos_salvo_enie(nombre)).split()
-    sin = [p for p in palabras if p not in PARTICULAS_APELLIDO] or palabras
+    sin = [p for p in palabras if p not in PARTICULAS] or palabras
     if len(sin) > 1 and sin[0] in ("MARIA", "MA", "M", "JOSE", "J"):
         return sin[1]
     return sin[0] if sin else ""
